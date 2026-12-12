@@ -1,0 +1,73 @@
+// Workers のデプロイ設定。Lambda 版の serverless.yml にあたる。
+//
+// デプロイは Workers Builds（Cloudflare の GitHub 連携）が行う。リポジトリの
+// 接続、デプロイコマンド、Secret の値はこのファイルに書けないので、
+// Cloudflare 側で設定する。手順は README の「デプロイ」を参照。
+//
+// account_id は書かない。Workers Builds では接続したアカウントが使われ、
+// 手元では CLOUDFLARE_ACCOUNT_ID で渡す。
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+
+  // Worker の名前は、これに環境名を付けた
+  // github-notifications-slack-personal と github-notifications-slack-work になる。
+  "name": "github-notifications-slack",
+  "main": "js/index.mjs",
+  "compatibility_date": "2026-12-12",
+
+  // wrangler deploy と wrangler dev の前に Dart を JS に変換する。
+  "build": {
+    "command": "sh tool/build.sh"
+  },
+
+  // HTTP では呼び出さないので、公開 URL を作らない。
+  "workers_dev": false,
+  "preview_urls": false,
+
+  "observability": {
+    "enabled": true
+  },
+
+  // --env を付け忘れた wrangler deploy で、環境名の付かない Worker が
+  // cron で動き始めないよう、ここでは cron を登録しない。
+  "triggers": {
+    "crons": []
+  },
+
+  // 値は Secret として Worker ごとに登録する。ここに書くのは名前だけである。
+  // 登録が欠けていると wrangler deploy が失敗する。
+  // owner フィルタの設定（INCLUDE_OWNERS / EXCLUDE_OWNERS）は環境によって
+  // 登録する側が違い、省略もできるので、ここには並べない。
+  "secrets": {
+    "required": ["GITHUB_TOKEN", "WEBHOOK_URL", "ALERT_WEBHOOK_URL"]
+  },
+
+  // cron は UTC で評価される。
+  //   * * * * *  未読通知の転送
+  //   0 8 * * *  未レビュー PR の集計（日本時間 17 時）
+  // vars と secrets は環境に引き継がれないので、環境ごとに書く。
+  "env": {
+    "personal": {
+      "triggers": {
+        "crons": ["* * * * *", "0 8 * * *"]
+      },
+      "vars": {
+        "ENV": "personal"
+      },
+      "secrets": {
+        "required": ["GITHUB_TOKEN", "WEBHOOK_URL", "ALERT_WEBHOOK_URL"]
+      }
+    },
+    "work": {
+      "triggers": {
+        "crons": ["* * * * *", "0 8 * * *"]
+      },
+      "vars": {
+        "ENV": "work"
+      },
+      "secrets": {
+        "required": ["GITHUB_TOKEN", "WEBHOOK_URL", "ALERT_WEBHOOK_URL"]
+      }
+    }
+  }
+}

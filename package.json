@@ -1,0 +1,7 @@
+{
+  "name": "github-notifications-slack-worker",
+  "private": true,
+  "devDependencies": {
+    "wrangler": "4.173.1"
+  }
+}

@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   check:
-    name: format / analyze / test / compile
+    name: format / analyze / test / build
     runs-on: ubuntu-24.04-arm
     steps:
       - name: checkout
@@ -19,10 +19,17 @@ jobs:
           persist-credentials: false
 
       # sdk: stable だと Dart の更新でいきなり CI が壊れるため固定する。
+      # バージョンは .dart-version に書く。Workers Builds でのビルド
+      # （tool/build.sh）も同じファイルを読むので、CI が検証したのと同じ
+      # コンパイラでデプロイされる。
+      - name: read dart version
+        id: dart-version
+        run: echo "version=$(cat .dart-version)" >> "$GITHUB_OUTPUT"
+
       - name: install dart
         uses: dart-lang/setup-dart@v1.8.2
         with:
-          sdk: 3.14.3
+          sdk: ${{ steps.dart-version.outputs.version }}
 
       # pubspec.lock と pubspec.yaml が食い違っていたら失敗させる。
       - name: install dependencies
@@ -37,11 +44,21 @@ jobs:
       - name: run tests
         run: dart test
 
-      # lib/platform/ は Dart VM で動かず dart test の対象にならない。
-      # JS に変換できることと、JS の入口から Dart の処理まで届くことを
-      # ここで確かめる。
-      - name: compile to js
-        run: dart compile js -O2 --csp -o build/main.dart.js bin/main.dart
+      - name: install wrangler
+        run: npm ci
 
+      # wrangler.jsonc を環境ごとに読み込ませ、デプロイの手前まで進める。
+      # 設定の誤りと、Workers 向けにバンドルできないコードをここで止める。
+      # Dart から JS への変換（tool/build.sh）は wrangler が呼び出す。
+      # --dry-run は Cloudflare に接続しないので、認証情報は要らない。
+      - name: check deploy config
+        env:
+          WRANGLER_SEND_METRICS: "false"
+        run: |
+          npx wrangler deploy --dry-run --env personal
+          npx wrangler deploy --dry-run --env work
+
+      # lib/platform/ は Dart VM で動かず dart test の対象にならない。
+      # JS の入口から Dart の処理まで届くことをここで確かめる。
       - name: smoke test
         run: node tool/smoke.mjs
