@@ -9,8 +9,8 @@
 [no_review_notifications_slack](https://github.com/limit7412/no_review_notifications_slack) を
 Cloudflare Workers に移すためのリポジトリ。方針は issue #1 にまとめている。
 
-通知の処理とデプロイの設定はまだ無い。
-いまあるのは、Cron Triggers から Dart の処理を呼び出す入口と、開発用の設定である。
+通知の処理はまだ無い。
+いまあるのは、Cron Triggers から Dart の処理を呼び出す入口と、デプロイの設定、開発用の設定である。
 
 ## 構成
 
@@ -23,7 +23,9 @@ lib/app.dart      実行環境に依存しない処理の入口
 lib/platform/     JS とのつなぎ込み（dart:js_interop を使うコード）
 js/index.mjs      Workers の入口
 test/             dart test で動かすテスト
+tool/build.sh     Dart を JS に変換するスクリプト
 tool/smoke.mjs    JS に変換した結果を Node.js で動かす確認
+wrangler.jsonc    Workers のデプロイ設定
 ```
 
 `dart:js_interop` を使うコードは Dart VM で動かないので、`lib/platform/` に閉じ込める。
@@ -32,26 +34,94 @@ tool/smoke.mjs    JS に変換した結果を Node.js で動かす確認
 
 ## 開発
 
-Dart SDK のバージョンは `.github/workflows/ci.yml` の固定値に合わせる。
-スモークテストには Node.js も使う。
+Dart SDK のバージョンは `.dart-version` に合わせる。
+wrangler とスモークテストには Node.js も使う。
 
 ```
 dart pub get
+npm ci
 dart format .
 dart analyze --fatal-infos
 dart test
-dart compile js -O2 --csp -o build/main.dart.js bin/main.dart
+npx wrangler deploy --dry-run
 node tool/smoke.mjs
 ```
 
+`wrangler deploy --dry-run` は Dart を JS に変換し、Workers 向けにまとめるところまでを行う。
+Cloudflare には接続しない。変換だけを行うなら `sh tool/build.sh` を使う。
+
 CI は同じ内容を、整形の差分があれば失敗する形で実行する。
+
+Workers のランタイム（workerd）で動かすには `wrangler dev` を使う。
+cron での起動は `/__scheduled` へのリクエストで再現する。
+
+```
+npx wrangler dev --test-scheduled
+curl "http://localhost:8787/__scheduled?cron=*+*+*+*+*"
+```
+
+Dart SDK を上げるときは、`.dart-version` と `tool/dart-sdk.sha256sum` を一緒に書き換える。
+ハッシュは、配布元が SDK の zip と並べて置いている `.sha256sum` ファイルの値である。
 
 GitHub Actions の `uses:` を追加・変更したら、`gh actions-lock` で
 `.github/workflows/actions.lock` を更新する。
 
+## デプロイ
+
+デプロイは Workers Builds（Cloudflare の GitHub 連携）で行う。
+`master` に push すると、Cloudflare 側でビルドとデプロイが実行される。
+GitHub Actions からはデプロイせず、Cloudflare の API トークンを GitHub に置かない。
+
+Worker は `github-notifications-slack` の 1 つで、環境は分けない。
+
+リポジトリで管理するのは `wrangler.jsonc` に書ける範囲で、
+Worker の名前、cron、Secret の名前、ビルドの手順がこれにあたる。
+リポジトリの接続と Secret の値は `wrangler.jsonc` に書けないので、次の手順で Cloudflare 側に設定する。
+
+### 初回の設定
+
+1. Secret を登録する。Worker がまだ無ければ、このときに作られる。
+
+   ```
+   npx wrangler secret put GITHUB_TOKEN
+   npx wrangler secret put WEBHOOK_URL
+   npx wrangler secret put ALERT_WEBHOOK_URL
+   ```
+
+2. Cloudflare のダッシュボードで Worker を開き、Settings の Builds からこのリポジトリを接続する。
+3. 接続の設定を次のとおりにする。
+
+   | 項目 | 値 |
+   | --- | --- |
+   | Git branch | `master` |
+   | Build command | 空のまま |
+   | Deploy command | `npx wrangler deploy` |
+   | master 以外のブランチのビルド | 無効にする |
+
+Build command が空でよいのは、`wrangler deploy` が `wrangler.jsonc` の `build.command` を実行するためである。
+Workers Builds のビルドイメージに Dart は入っていないので、`tool/build.sh` が `.dart-version` の SDK を取得する。
+
+master 以外のブランチのビルドを無効にするのは、プレビュー用のデプロイに使い道が無いためである。
+この Worker は cron でしか動かず、HTTP で開いて確かめるものが無い。
+
+### Secret
+
+値は Secret として登録し、`wrangler.jsonc` の `vars` には書かない。
+
+| 名前 | 内容 | 必須 |
+| --- | --- | --- |
+| `GITHUB_TOKEN` | 通知を読む GitHub のトークン | ○ |
+| `WEBHOOK_URL` | 通知を流す Slack の Webhook URL | ○ |
+| `ALERT_WEBHOOK_URL` | アラートを流す Slack の Webhook URL | ○ |
+| `INCLUDE_OWNERS` | 通知する owner（カンマ区切り） | |
+| `EXCLUDE_OWNERS` | 通知しない owner（カンマ区切り） | |
+
+必須の Secret は `wrangler.jsonc` の `secrets.required` に並べてある。
+登録が欠けている Worker への `wrangler deploy` は失敗する。
+
 ## 公開を前提にした扱い
 
 このリポジトリは公開する前提で運用する。
-業務の Organization 名、トークンや Webhook URL などの秘密情報、実在の通知や PR の内容を、
+業務の Organization 名、トークンや Webhook URL、Cloudflare のアカウント ID などの秘密情報、実在の通知や PR の内容を、
 コード、テストデータ、コミット、issue、PR に書かない。
 例やテストデータには `acme` のような架空の名前を使う。
