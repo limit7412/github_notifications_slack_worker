@@ -47,16 +47,14 @@ jobs:
       - name: install wrangler
         run: npm ci
 
-      # wrangler.jsonc を環境ごとに読み込ませ、デプロイの手前まで進める。
+      # wrangler.jsonc を読み込ませ、デプロイの手前まで進める。
       # 設定の誤りと、Workers 向けにバンドルできないコードをここで止める。
       # Dart から JS への変換（tool/build.sh）は wrangler が呼び出す。
       # --dry-run は Cloudflare に接続しないので、認証情報は要らない。
       - name: check deploy config
         env:
           WRANGLER_SEND_METRICS: "false"
-        run: |
-          npx wrangler deploy --dry-run --env personal
-          npx wrangler deploy --dry-run --env work
+        run: npx wrangler deploy --dry-run
 
       # lib/platform/ は Dart VM で動かず dart test の対象にならない。
       # JS の入口から Dart の処理まで届くことをここで確かめる。

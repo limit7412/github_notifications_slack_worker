@@ -9,8 +9,6 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
 
-  // Worker の名前は、これに環境名を付けた
-  // github-notifications-slack-personal と github-notifications-slack-work になる。
   "name": "github-notifications-slack",
   "main": "js/index.mjs",
   "compatibility_date": "2026-12-12",
@@ -28,46 +26,18 @@
     "enabled": true
   },
 
-  // --env を付け忘れた wrangler deploy で、環境名の付かない Worker が
-  // cron で動き始めないよう、ここでは cron を登録しない。
-  "triggers": {
-    "crons": []
-  },
-
-  // 値は Secret として Worker ごとに登録する。ここに書くのは名前だけである。
-  // 登録が欠けていると wrangler deploy が失敗する。
-  // owner フィルタの設定（INCLUDE_OWNERS / EXCLUDE_OWNERS）は環境によって
-  // 登録する側が違い、省略もできるので、ここには並べない。
-  "secrets": {
-    "required": ["GITHUB_TOKEN", "WEBHOOK_URL", "ALERT_WEBHOOK_URL"]
-  },
-
   // cron は UTC で評価される。
   //   * * * * *  未読通知の転送
   //   0 8 * * *  未レビュー PR の集計（日本時間 17 時）
-  // vars と secrets は環境に引き継がれないので、環境ごとに書く。
-  "env": {
-    "personal": {
-      "triggers": {
-        "crons": ["* * * * *", "0 8 * * *"]
-      },
-      "vars": {
-        "ENV": "personal"
-      },
-      "secrets": {
-        "required": ["GITHUB_TOKEN", "WEBHOOK_URL", "ALERT_WEBHOOK_URL"]
-      }
-    },
-    "work": {
-      "triggers": {
-        "crons": ["* * * * *", "0 8 * * *"]
-      },
-      "vars": {
-        "ENV": "work"
-      },
-      "secrets": {
-        "required": ["GITHUB_TOKEN", "WEBHOOK_URL", "ALERT_WEBHOOK_URL"]
-      }
-    }
+  "triggers": {
+    "crons": ["* * * * *", "0 8 * * *"]
+  },
+
+  // 値は Secret として Worker に登録する。ここに書くのは名前だけである。
+  // 登録が欠けていると wrangler deploy が失敗する。
+  // owner フィルタの設定（INCLUDE_OWNERS / EXCLUDE_OWNERS）は省略できるので、
+  // ここには並べない。
+  "secrets": {
+    "required": ["GITHUB_TOKEN", "WEBHOOK_URL", "ALERT_WEBHOOK_URL"]
   }
 }

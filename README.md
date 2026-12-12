@@ -43,8 +43,7 @@ npm ci
 dart format .
 dart analyze --fatal-infos
 dart test
-npx wrangler deploy --dry-run --env personal
-npx wrangler deploy --dry-run --env work
+npx wrangler deploy --dry-run
 node tool/smoke.mjs
 ```
 
@@ -57,7 +56,7 @@ Workers のランタイム（workerd）で動かすには `wrangler dev` を使�
 cron での起動は `/__scheduled` へのリクエストで再現する。
 
 ```
-npx wrangler dev --env personal --test-scheduled
+npx wrangler dev --test-scheduled
 curl "http://localhost:8787/__scheduled?cron=*+*+*+*+*"
 ```
 
@@ -73,13 +72,7 @@ GitHub Actions の `uses:` を追加・変更したら、`gh actions-lock` で
 `master` に push すると、Cloudflare 側でビルドとデプロイが実行される。
 GitHub Actions からはデプロイせず、Cloudflare の API トークンを GitHub に置かない。
 
-同じコードを `personal` と `work` の 2 つの環境にデプロイする。
-環境ごとに Worker が 1 つずつ作られ、Secret も Worker ごとに持つ。
-
-| 環境 | Worker の名前 |
-| --- | --- |
-| personal | `github-notifications-slack-personal` |
-| work | `github-notifications-slack-work` |
+Worker は `github-notifications-slack` の 1 つで、環境は分けない。
 
 リポジトリで管理するのは `wrangler.jsonc` に書ける範囲で、
 Worker の名前、cron、Secret の名前、ビルドの手順がこれにあたる。
@@ -87,14 +80,12 @@ Worker の名前、cron、Secret の名前、ビルドの手順がこれにあ�
 
 ### 初回の設定
 
-環境ごとに 1 回行う。以下は `personal` の例で、`work` では環境名を読み替える。
-
 1. Secret を登録する。Worker がまだ無ければ、このときに作られる。
 
    ```
-   npx wrangler secret put GITHUB_TOKEN --env personal
-   npx wrangler secret put WEBHOOK_URL --env personal
-   npx wrangler secret put ALERT_WEBHOOK_URL --env personal
+   npx wrangler secret put GITHUB_TOKEN
+   npx wrangler secret put WEBHOOK_URL
+   npx wrangler secret put ALERT_WEBHOOK_URL
    ```
 
 2. Cloudflare のダッシュボードで Worker を開き、Settings の Builds からこのリポジトリを接続する。
@@ -104,7 +95,7 @@ Worker の名前、cron、Secret の名前、ビルドの手順がこれにあ�
    | --- | --- |
    | Git branch | `master` |
    | Build command | 空のまま |
-   | Deploy command | `npx wrangler deploy --env personal` |
+   | Deploy command | `npx wrangler deploy` |
    | master 以外のブランチのビルド | 無効にする |
 
 Build command が空でよいのは、`wrangler deploy` が `wrangler.jsonc` の `build.command` を実行するためである。
