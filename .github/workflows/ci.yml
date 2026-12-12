@@ -1,0 +1,47 @@
+name: ci
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: format / analyze / test / compile
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      # sdk: stable だと Dart の更新でいきなり CI が壊れるため固定する。
+      - name: install dart
+        uses: dart-lang/setup-dart@v1.8.2
+        with:
+          sdk: 3.14.3
+
+      # pubspec.lock と pubspec.yaml が食い違っていたら失敗させる。
+      - name: install dependencies
+        run: dart pub get --enforce-lockfile
+
+      - name: check format
+        run: dart format --output=none --set-exit-if-changed .
+
+      - name: analyze
+        run: dart analyze --fatal-infos
+
+      - name: run tests
+        run: dart test
+
+      # lib/platform/ は Dart VM で動かず dart test の対象にならない。
+      # JS に変換できることと、JS の入口から Dart の処理まで届くことを
+      # ここで確かめる。
+      - name: compile to js
+        run: dart compile js -O2 --csp -o build/main.dart.js bin/main.dart
+
+      - name: smoke test
+        run: node tool/smoke.mjs
