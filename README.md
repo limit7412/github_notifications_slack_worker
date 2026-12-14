@@ -10,7 +10,7 @@
 Cloudflare Workers に移すためのリポジトリ。方針は issue #1 にまとめている。
 
 通知の処理はまだ無い。
-いまあるのは、Cron Triggers から Dart の処理を呼び出す入口と、Slack に投稿する処理、デプロイの設定、開発用の設定である。
+いまあるのは、Cron Triggers と手動実行から Dart の処理を呼び出す入口と、Slack に投稿する処理、デプロイの設定、開発用の設定である。
 Slack に投稿する処理は、まだ入口から呼び出していない。
 
 ## 構成
@@ -21,6 +21,7 @@ Workers が読み込むのは `js/index.mjs` で、そこから変換後の JS �
 ```
 bin/main.dart     dart compile js の入口
 lib/app.dart      実行環境に依存しない処理の入口
+lib/manual.dart   HTTP リクエストによる手動実行（リクエストの検査）
 lib/http.dart     HTTP の送信を実行環境から切り離すための型
 lib/slack/        Slack への投稿（chat.postMessage）
 lib/platform/     JS とのつなぎ込み（dart:js_interop を使うコード）
@@ -120,6 +121,7 @@ master 以外のブランチのビルドを無効にするのは、プレビュ�
 | `SLACK_ALERT_CHANNEL_ID` | アラートを流すチャンネルの ID | ○ |
 | `INCLUDE_OWNERS` | 通知する owner（カンマ区切り） | |
 | `EXCLUDE_OWNERS` | 通知しない owner（カンマ区切り） | |
+| `MANUAL_RUN_TOKEN` | 手動実行のリクエストを検査するトークン | |
 
 必須の Secret は `wrangler.jsonc` の `secrets.required` に並べてある。
 登録が欠けている Worker への `wrangler deploy` は失敗する。
@@ -143,6 +145,47 @@ Bot を招待していないチャンネルへの投稿は `not_in_channel` や 
 
 `chat.postMessage` は、トークンや投稿先が誤っていても HTTP 200 を返し、本文の `ok` を false にする。
 そのため成否はステータスコードではなく `ok` で判定している。
+
+## 手動実行
+
+cron を待たずに処理を動かすには、Worker の URL に POST する。
+実行されるのは `scheduled` と同じ処理で、`cron` に指定した cron 式で起動されたものとして動く。
+
+```
+curl -X POST \
+  -H "Authorization: Bearer $MANUAL_RUN_TOKEN" \
+  "https://github-notifications-slack-worker.<サブドメイン>.workers.dev/run?cron=*+*+*+*+*"
+```
+
+`cron` には `wrangler.jsonc` の `triggers.crons` にある式を、空白を `+` に置き換えて渡す。
+未レビュー PR の集計なら `cron=0+8+*+*+*` である。
+`<サブドメイン>` はアカウントごとに決まっていて、ダッシュボードの Worker の画面に URL が表示される。
+
+手動実行を使うには、先にトークンを Secret に登録する。
+トークンは推測できない値にする。たとえば `openssl rand -hex 32` で作る。
+
+```
+npx wrangler secret put MANUAL_RUN_TOKEN
+```
+
+`MANUAL_RUN_TOKEN` を登録していない Worker では、どのリクエストも 404 になり、手動実行はできない。
+登録してある場合の応答は次のとおりである。
+
+| 応答 | 条件 |
+| --- | --- |
+| 200 | 処理が完了した |
+| 400 | `cron` が無い |
+| 401 | `Authorization: Bearer <トークン>` が無いか、トークンが一致しない |
+| 404 | パスが `/run` でない |
+| 405 | メソッドが POST でない |
+| 500 | 処理が失敗した。内容は Worker のログに出る |
+
+POST に限っているのは、実行が通知の既読化などの副作用を伴うためである。
+GET で受け付けると、URL を開いただけのブラウザやクローラの先読みでも処理が動く。
+
+`wrangler dev` では、`MANUAL_RUN_TOKEN` を `.dev.vars` に書いても Worker に渡らない。
+`wrangler.jsonc` の `secrets.required` に無い名前は、手元では渡されないためである。
+手元で cron の処理を動かすときは、「開発」に書いた `/__scheduled` を使う。
 
 ## 公開を前提にした扱い
 
