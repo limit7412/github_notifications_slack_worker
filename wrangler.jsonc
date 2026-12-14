@@ -35,9 +35,16 @@
 
   // 値は Secret として Worker に登録する。ここに書くのは名前だけである。
   // 登録が欠けていると wrangler deploy が失敗する。
+  // チャンネル ID はトークンと違い、知られても投稿には使えない。それでも
+  // Secret にするのは、公開するこのリポジトリに業務の ID を書かないためである。
   // owner フィルタの設定（INCLUDE_OWNERS / EXCLUDE_OWNERS）は省略できるので、
   // ここには並べない。
   "secrets": {
-    "required": ["GITHUB_TOKEN", "WEBHOOK_URL", "ALERT_WEBHOOK_URL"]
+    "required": [
+      "GITHUB_TOKEN",
+      "SLACK_BOT_TOKEN",
+      "SLACK_CHANNEL_ID",
+      "SLACK_ALERT_CHANNEL_ID"
+    ]
   }
 }
