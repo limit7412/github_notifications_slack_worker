@@ -28,3 +28,9 @@ typedef HttpPost = Future<HttpResponse> Function(
   required Map<String, String> headers,
   required String body,
 });
+
+/// [url] を GET する関数の型。
+typedef HttpGet = Future<HttpResponse> Function(
+  Uri url, {
+  required Map<String, String> headers,
+});
