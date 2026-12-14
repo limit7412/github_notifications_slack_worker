@@ -6,9 +6,4 @@ export default {
   async scheduled(controller, env, ctx) {
     await globalThis.__dartScheduled(controller, env);
   },
-
-  // 手動実行の入口。リクエストの検査は Dart 側（lib/manual.dart）で行う。
-  async fetch(request, env, ctx) {
-    return await globalThis.__dartFetch(request, env);
-  },
 };

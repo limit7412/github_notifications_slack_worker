@@ -18,10 +18,8 @@
     "command": "sh tool/build.sh"
   },
 
-  // workers.dev の URL は手動実行（POST /run）のために有効にしている。
-  // URL は誰でも叩けるので、リクエストは MANUAL_RUN_TOKEN で検査する。
-  // この Secret を登録していなければ、どのリクエストも 404 になる。
-  "workers_dev": true,
+  // HTTP では呼び出さないので、公開 URL を作らない。
+  "workers_dev": false,
   "preview_urls": false,
 
   "observability": {
@@ -39,8 +37,8 @@
   // 登録が欠けていると wrangler deploy が失敗する。
   // チャンネル ID はトークンと違い、知られても投稿には使えない。それでも
   // Secret にするのは、公開するこのリポジトリに業務の ID を書かないためである。
-  // owner フィルタの設定（INCLUDE_OWNERS / EXCLUDE_OWNERS）と手動実行の
-  // トークン（MANUAL_RUN_TOKEN）は省略できるので、ここには並べない。
+  // owner フィルタの設定（INCLUDE_OWNERS / EXCLUDE_OWNERS）は省略できるので、
+  // ここには並べない。
   "secrets": {
     "required": [
       "GITHUB_TOKEN",
