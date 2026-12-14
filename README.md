@@ -10,7 +10,8 @@
 Cloudflare Workers に移すためのリポジトリ。方針は issue #1 にまとめている。
 
 通知の処理はまだ無い。
-いまあるのは、Cron Triggers から Dart の処理を呼び出す入口と、デプロイの設定、開発用の設定である。
+いまあるのは、Cron Triggers から Dart の処理を呼び出す入口と、Slack に投稿する処理、デプロイの設定、開発用の設定である。
+Slack に投稿する処理は、まだ入口から呼び出していない。
 
 ## 構成
 
@@ -20,6 +21,8 @@ Workers が読み込むのは `js/index.mjs` で、そこから変換後の JS �
 ```
 bin/main.dart     dart compile js の入口
 lib/app.dart      実行環境に依存しない処理の入口
+lib/http.dart     HTTP の送信を実行環境から切り離すための型
+lib/slack/        Slack への投稿（chat.postMessage）
 lib/platform/     JS とのつなぎ込み（dart:js_interop を使うコード）
 js/index.mjs      Workers の入口
 test/             dart test で動かすテスト
@@ -72,7 +75,7 @@ GitHub Actions の `uses:` を追加・変更したら、`gh actions-lock` で
 `master` に push すると、Cloudflare 側でビルドとデプロイが実行される。
 GitHub Actions からはデプロイせず、Cloudflare の API トークンを GitHub に置かない。
 
-Worker は `github-notifications-slack` の 1 つで、環境は分けない。
+Worker は `github-notifications-slack-worker` の 1 つで、環境は分けない。
 
 リポジトリで管理するのは `wrangler.jsonc` に書ける範囲で、
 Worker の名前、cron、Secret の名前、ビルドの手順がこれにあたる。
@@ -84,8 +87,9 @@ Worker の名前、cron、Secret の名前、ビルドの手順がこれにあ�
 
    ```
    npx wrangler secret put GITHUB_TOKEN
-   npx wrangler secret put WEBHOOK_URL
-   npx wrangler secret put ALERT_WEBHOOK_URL
+   npx wrangler secret put SLACK_BOT_TOKEN
+   npx wrangler secret put SLACK_CHANNEL_ID
+   npx wrangler secret put SLACK_ALERT_CHANNEL_ID
    ```
 
 2. Cloudflare のダッシュボードで Worker を開き、Settings の Builds からこのリポジトリを接続する。
@@ -111,17 +115,38 @@ master 以外のブランチのビルドを無効にするのは、プレビュ�
 | 名前 | 内容 | 必須 |
 | --- | --- | --- |
 | `GITHUB_TOKEN` | 通知を読む GitHub のトークン | ○ |
-| `WEBHOOK_URL` | 通知を流す Slack の Webhook URL | ○ |
-| `ALERT_WEBHOOK_URL` | アラートを流す Slack の Webhook URL | ○ |
+| `SLACK_BOT_TOKEN` | Slack アプリの Bot User OAuth Token（`xoxb-` で始まる） | ○ |
+| `SLACK_CHANNEL_ID` | 通知を流すチャンネルの ID | ○ |
+| `SLACK_ALERT_CHANNEL_ID` | アラートを流すチャンネルの ID | ○ |
 | `INCLUDE_OWNERS` | 通知する owner（カンマ区切り） | |
 | `EXCLUDE_OWNERS` | 通知しない owner（カンマ区切り） | |
 
 必須の Secret は `wrangler.jsonc` の `secrets.required` に並べてある。
 登録が欠けている Worker への `wrangler deploy` は失敗する。
 
+ダッシュボードから登録するときは、チャンネル ID も種類を Secret にする。
+テキストの変数として登録した値は、`wrangler.jsonc` の `vars` に無いので、次の `wrangler deploy` で消える。
+
+### Slack アプリ
+
+Slack への投稿には Incoming Webhook ではなく、Web API の `chat.postMessage` を使う。
+トークン 1 つで通知用とアラート用の両方のチャンネルに投稿でき、権限をスコープで絞れるためである。
+
+1. Slack アプリの OAuth & Permissions で、Bot Token Scopes に `chat:write` を付ける。
+2. アプリをワークスペースにインストールし、Bot User OAuth Token を `SLACK_BOT_TOKEN` に登録する。
+3. 通知用とアラート用のチャンネルに Bot を招待する（`/invite @アプリ名`）。
+4. それぞれのチャンネル ID を `SLACK_CHANNEL_ID` と `SLACK_ALERT_CHANNEL_ID` に登録する。
+   ID はチャンネル詳細の最下部に表示される。
+
+Bot を招待していないチャンネルへの投稿は `not_in_channel` や `channel_not_found` で失敗する。
+パブリックチャンネルに限り、`chat:write.public` を付ければ招待を省ける。プライベートチャンネルには招待が要る。
+
+`chat.postMessage` は、トークンや投稿先が誤っていても HTTP 200 を返し、本文の `ok` を false にする。
+そのため成否はステータスコードではなく `ok` で判定している。
+
 ## 公開を前提にした扱い
 
 このリポジトリは公開する前提で運用する。
-業務の Organization 名、トークンや Webhook URL、Cloudflare のアカウント ID などの秘密情報、実在の通知や PR の内容を、
+業務の Organization 名、トークンや Slack のチャンネル ID、Cloudflare のアカウント ID などの秘密情報、実在の通知や PR の内容を、
 コード、テストデータ、コミット、issue、PR に書かない。
 例やテストデータには `acme` のような架空の名前を使う。
