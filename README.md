@@ -75,7 +75,7 @@ GitHub Actions の `uses:` を追加・変更したら、`gh actions-lock` で
 `master` に push すると、Cloudflare 側でビルドとデプロイが実行される。
 GitHub Actions からはデプロイせず、Cloudflare の API トークンを GitHub に置かない。
 
-Worker は `github-notifications-slack` の 1 つで、環境は分けない。
+Worker は `github-notifications-slack-worker` の 1 つで、環境は分けない。
 
 リポジトリで管理するのは `wrangler.jsonc` に書ける範囲で、
 Worker の名前、cron、Secret の名前、ビルドの手順がこれにあたる。
