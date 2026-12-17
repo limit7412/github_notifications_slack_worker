@@ -39,6 +39,36 @@ globalThis.fetch = async (url, init) => {
       : [];
     return Response.json({ total_count: items.length, incomplete_results: false, items });
   }
+  if (url.startsWith("https://api.github.com/notifications?")) {
+    return Response.json([
+      {
+        reason: "subscribed",
+        updated_at: "2026-12-14T07:59:00Z",
+        subject: {
+          type: "Issue",
+          title: "Issue 2",
+          url: "https://api.github.com/repos/acme/app/issues/2",
+          latest_comment_url: "https://api.github.com/repos/acme/app/issues/comments/20",
+        },
+        repository: {
+          full_name: "acme/app",
+          html_url: "https://github.com/acme/app",
+          owner: { login: "acme" },
+        },
+      },
+    ]);
+  }
+  if (url === "https://api.github.com/repos/acme/app/issues/comments/20") {
+    return Response.json({
+      body: "hello",
+      html_url: "https://github.com/acme/app/issues/2#issuecomment-20",
+      user: { login: "alice" },
+    });
+  }
+  if (url === "https://api.github.com/repos/acme/app/notifications" && init.method === "PUT") {
+    // GitHub は本文の無い 205 を返す。
+    return new Response(null, { status: 205 });
+  }
   if (url === "https://slack.com/api/chat.postMessage") {
     return Response.json({ ok: true });
   }
@@ -58,11 +88,36 @@ try {
   // 2026-12-14T08:00:00Z は日本時間で月曜の 17 時。
   const scheduledTime = Date.UTC(2026, 11, 14, 8, 0);
 
-  // 未読通知の転送は未実装で、ログを出すだけである。
-  await worker.scheduled({ cron: "* * * * *", scheduledTime }, env, {});
-  assert.deepEqual(lines, ["scheduled: cron=* * * * *"]);
+  // どの処理の cron 式でもなければ、ログを出すだけである。
+  await worker.scheduled({ cron: "0 0 1 1 *", scheduledTime }, env, {});
+  assert.deepEqual(lines, ["scheduled: cron=0 0 1 1 *"]);
   assert.deepEqual(requests, []);
   lines.length = 0;
+
+  // 未読通知の転送。PUT と、本文の無い応答の読み取りもここで通す。
+  await worker.scheduled({ cron: "* * * * *", scheduledTime }, env, {});
+  assert.deepEqual(
+    requests.map((r) => `${r.method} ${new URL(r.url).pathname}`),
+    [
+      "GET /notifications",
+      "GET /repos/acme/app/issues/comments/20",
+      "POST /api/chat.postMessage",
+      "PUT /repos/acme/app/notifications",
+    ],
+  );
+  assert.equal(new URL(requests[0].url).searchParams.get("before"), "2026-12-14T08:00:00Z");
+  const forwarded = JSON.parse(requests[2].body);
+  assert.equal(forwarded.channel, "C0000000000");
+  assert.equal(forwarded.attachments[0].title, "acme/app#2 Issue 2");
+  assert.equal(forwarded.attachments[0].text, "hello");
+  assert.equal(requests[3].headers.Authorization, "Bearer ghp_smoke");
+  assert.deepEqual(JSON.parse(requests[3].body), { last_read_at: "2026-12-14T08:00:00Z" });
+  assert.deepEqual(lines, [
+    "scheduled: cron=* * * * *",
+    "notifications: unread=1 targets=1 posted=1 requests=4",
+  ]);
+  lines.length = 0;
+  requests.length = 0;
 
   await worker.scheduled({ cron: "0 8 * * *", scheduledTime }, env, {});
   assert.deepEqual(

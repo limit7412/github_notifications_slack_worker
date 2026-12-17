@@ -9,6 +9,7 @@ import 'alert.dart';
 import 'config.dart';
 import 'http.dart';
 import 'no_review/usecase.dart';
+import 'notification/usecase.dart';
 import 'slack/client.dart';
 
 /// ログを 1 行出力する関数の型。
@@ -19,12 +20,18 @@ typedef Log = void Function(String message);
 /// `wrangler.jsonc` の `triggers.crons` と揃える。
 const noReviewCron = '0 8 * * *';
 
+/// 未読通知の転送を起動する cron 式。毎分である。
+///
+/// `wrangler.jsonc` の `triggers.crons` と揃える。
+const notificationsCron = '* * * * *';
+
 /// 処理が実行環境から受け取るもの。
 class Runtime {
   const Runtime({
     required this.secrets,
     required this.get,
     required this.post,
+    required this.put,
     required this.now,
   });
 
@@ -33,6 +40,7 @@ class Runtime {
 
   final HttpGet get;
   final HttpPost post;
+  final HttpPut put;
 
   /// 起動が予定されていた時刻。
   final DateTime now;
@@ -40,38 +48,67 @@ class Runtime {
 
 /// Cron Triggers で起動されたときの処理。
 ///
-/// [cron] には起動した cron 式が入る。[noReviewCron] なら未レビュー PR を
-/// 集計して通知する。それ以外の cron 式の処理は未実装で、ログを出すだけである。
+/// [cron] には起動した cron 式が入る。[notificationsCron] なら未読通知を
+/// 転送し、[noReviewCron] なら未レビュー PR を集計して通知する。
+/// どちらでもない cron 式では、ログを出すだけである。
 Future<void> runScheduled(
   String cron,
   Runtime runtime, {
   Log log = print,
 }) async {
   log('scheduled: cron=$cron');
-  if (cron == noReviewCron) {
-    await _runNoReview(runtime, log);
+  switch (cron) {
+    case notificationsCron:
+      await _runJob(
+        '未読通知の転送',
+        runtime,
+        log,
+        (config, _) => forwardNotifications(
+          config: config,
+          get: runtime.get,
+          put: runtime.put,
+          post: runtime.post,
+          now: runtime.now,
+          log: log,
+        ),
+      );
+    case noReviewCron:
+      await _runJob(
+        '未レビュー PR の通知',
+        runtime,
+        log,
+        (config, slack) => notifyNoReview(
+          config: config,
+          get: runtime.get,
+          slack: slack,
+          now: runtime.now,
+          log: log,
+        ),
+      );
   }
 }
 
-Future<void> _runNoReview(Runtime runtime, Log log) async {
+/// [job] を実行し、失敗したらアラート用のチャンネルに知らせる。
+///
+/// [name] は処理の名前で、アラートの見出しに入る。
+Future<void> _runJob(
+  String name,
+  Runtime runtime,
+  Log log,
+  Future<void> Function(Config config, SlackClient slack) job,
+) async {
   // 設定の誤りはアラートにできない。アラートの投稿先も設定から読むためである。
   // 例外は Workers のログに残る。
   final config = Config.fromSecrets(runtime.secrets);
   final slack = SlackClient(token: config.slackBotToken, post: runtime.post);
   try {
-    await notifyNoReview(
-      config: config,
-      get: runtime.get,
-      slack: slack,
-      now: runtime.now,
-      log: log,
-    );
+    await job(config, slack);
   } catch (error) {
-    log('no_review: failed: $error');
+    log('$name: failed: $error');
     await sendAlert(
       slack: slack,
       channel: config.slackAlertChannelId,
-      job: '未レビュー PR の通知',
+      job: name,
       error: error,
       log: log,
     );

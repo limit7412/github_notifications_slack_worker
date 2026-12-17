@@ -15,6 +15,16 @@ class GithubApiException implements Exception {
   String toString() => 'GithubApiException: $message';
 }
 
+/// GitHub の API に送るリクエストのヘッダ。
+Map<String, String> githubHeaders(String token) => {
+  'Authorization': 'Bearer $token',
+  'Accept': 'application/vnd.github+json',
+  'X-GitHub-Api-Version': '2022-11-28',
+  // GitHub は User-Agent の無いリクエストを 403 で拒否する。
+  // Workers の fetch は User-Agent を自動では付けない。
+  'User-Agent': 'github-notifications-slack-worker',
+};
+
 /// 検索で見つかった PR。通知に使う項目だけを持つ。
 class Pull {
   const Pull({
@@ -157,14 +167,7 @@ class GithubClient {
   ) async {
     final res = await _get(
       Uri.https('api.github.com', path, query.isEmpty ? null : query),
-      headers: {
-        'Authorization': 'Bearer $_token',
-        'Accept': 'application/vnd.github+json',
-        'X-GitHub-Api-Version': '2022-11-28',
-        // GitHub は User-Agent の無いリクエストを 403 で拒否する。
-        // Workers の fetch は User-Agent を自動では付けない。
-        'User-Agent': 'github-notifications-slack-worker',
-      },
+      headers: githubHeaders(_token),
     );
     if (res.status != 200) {
       // 応答の本文は載せない。検索条件やリポジトリの名前が入りうるためである。

@@ -34,3 +34,10 @@ typedef HttpGet = Future<HttpResponse> Function(
   Uri url, {
   required Map<String, String> headers,
 });
+
+/// [url] に [body] を PUT する関数の型。
+typedef HttpPut = Future<HttpResponse> Function(
+  Uri url, {
+  required Map<String, String> headers,
+  required String body,
+});

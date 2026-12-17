@@ -40,6 +40,7 @@ JSPromise<JSAny?> _scheduled(ScheduledController controller, JSObject env) {
     },
     get: fetchGet,
     post: fetchPost,
+    put: fetchPut,
     now: DateTime.fromMillisecondsSinceEpoch(
       controller.scheduledTime.toInt(),
       isUtc: true,
