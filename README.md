@@ -104,13 +104,28 @@ Worker の名前、cron、Secret の名前、ビルドの手順がこれにあ�
    | Git branch | `master` |
    | Build command | 空のまま |
    | Deploy command | `npx wrangler deploy` |
-   | master 以外のブランチのビルド | 無効にする |
+   | master 以外のブランチのビルド | 有効にする（Branch control の Enable Preview Builds） |
+   | Preview command | `npx wrangler preview` |
 
 Build command が空でよいのは、`wrangler deploy` が `wrangler.jsonc` の `build.command` を実行するためである。
 Workers Builds のビルドイメージに Dart は入っていないので、`tool/build.sh` が `.dart-version` の SDK を取得する。
 
-master 以外のブランチのビルドを無効にするのは、プレビュー用のデプロイに使い道が無いためである。
-この Worker は cron でしか動かず、HTTP で開いて確かめるものが無い。
+### master 以外のブランチのビルド
+
+master 以外のブランチに push すると、Workers Builds が `npx wrangler preview` を実行し、ブランチごとの Preview を作る。
+Preview は同じ Worker の下に作られる、本番から分離された実行環境である。
+
+このビルドで確かめるのは、Cloudflare のビルド環境で `tool/build.sh` とアップロードが通ることである。
+GitHub Actions の CI は `setup-dart` で Dart を入れるので、`tool/build.sh` が SDK を取得する処理を実行しない。
+Preview のビルドが無ければ、この処理は master へのマージ後に初めて実行される。
+
+Preview は通知を送らない。
+cron が呼び出すのは本番のデプロイだけで、Preview の `scheduled` ハンドラは呼び出されないためである。
+本番の Secret も Preview には引き継がれない。
+この Worker には `fetch` ハンドラが無いので、Preview の URL を開いて確かめられるものも無い。
+
+`wrangler preview` は `wrangler.jsonc` の `previews` ブロックを読む。
+ブロックの中身は空だが、無いと Preview を作れないので消さない。
 
 ### Secret
 

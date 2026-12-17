@@ -33,6 +33,14 @@
     "crons": ["* * * * *", "0 8 * * *"]
   },
 
+  // master 以外のブランチでは、Workers Builds が wrangler preview を実行して
+  // ブランチごとの Preview を作る。目的は、Cloudflare のビルド環境で
+  // tool/build.sh とアップロードが通ることを PR の段階で確かめることである。
+  // cron が呼び出すのは本番だけなので、Preview は通知を送らない。
+  // Preview は上の triggers も本番の Secret も引き継がない。
+  // 中身が空でも、このブロックが無いと wrangler preview は使えない。
+  "previews": {},
+
   // 値は Secret として Worker に登録する。ここに書くのは名前だけである。
   // 登録が欠けていると wrangler deploy が失敗する。
   // チャンネル ID はトークンと違い、知られても投稿には使えない。それでも
