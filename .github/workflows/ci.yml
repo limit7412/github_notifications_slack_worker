@@ -27,7 +27,7 @@ jobs:
         run: echo "version=$(cat .dart-version)" >> "$GITHUB_OUTPUT"
 
       - name: install dart
-        uses: dart-lang/setup-dart@v1.8.2
+        uses: dart-lang/setup-dart@v1.9.0
         with:
           sdk: ${{ steps.dart-version.outputs.version }}
 
