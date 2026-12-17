@@ -9,9 +9,8 @@
 [no_review_notifications_slack](https://github.com/limit7412/no_review_notifications_slack) を
 Cloudflare Workers に移すためのリポジトリ。方針は issue #1 にまとめている。
 
-通知の処理はまだ無い。
-いまあるのは、Cron Triggers から Dart の処理を呼び出す入口と、Slack に投稿する処理、デプロイの設定、開発用の設定である。
-Slack に投稿する処理は、まだ入口から呼び出していない。
+移植が済んでいるのは未レビュー PR の集計（no_review_notifications_slack）である。
+未読通知の転送（github_notifications_slack）はまだ無く、その cron で起動してもログを出すだけである。
 
 ## 構成
 
@@ -20,10 +19,15 @@ Workers が読み込むのは `js/index.mjs` で、そこから変換後の JS �
 
 ```
 bin/main.dart     dart compile js の入口
-lib/app.dart      実行環境に依存しない処理の入口
+lib/app.dart      実行環境に依存しない処理の入口（cron 式で処理を振り分ける）
+lib/config.dart   Secret から読む設定
+lib/no_review/    未レビュー PR の集計と通知の文面
+lib/github/       GitHub の API の読み取り
+lib/holiday/      休日（土日と祝日）の判定
+lib/alert.dart    エラーをアラート用のチャンネルに知らせる処理
 lib/http.dart     HTTP の送信を実行環境から切り離すための型
 lib/slack/        Slack への投稿（chat.postMessage）
-lib/platform/     JS とのつなぎ込み（dart:js_interop を使うコード）
+lib/platform/     JS とのつなぎ込みと fetch による送信（dart:js_interop を使うコード）
 js/index.mjs      Workers の入口
 test/             dart test で動かすテスト
 tool/build.sh     Dart を JS に変換するスクリプト
@@ -120,6 +124,7 @@ master 以外のブランチのビルドを無効にするのは、プレビュ�
 | `SLACK_ALERT_CHANNEL_ID` | アラートを流すチャンネルの ID | ○ |
 | `INCLUDE_OWNERS` | 通知する owner（カンマ区切り） | |
 | `EXCLUDE_OWNERS` | 通知しない owner（カンマ区切り） | |
+| `EXCLUDE_LABELS` | 未レビュー PR の集計から外すラベル（カンマ区切り） | |
 
 必須の Secret は `wrangler.jsonc` の `secrets.required` に並べてある。
 登録が欠けている Worker への `wrangler deploy` は失敗する。
@@ -143,6 +148,59 @@ Bot を招待していないチャンネルへの投稿は `not_in_channel` や 
 
 `chat.postMessage` は、トークンや投稿先が誤っていても HTTP 200 を返し、本文の `ok` を false にする。
 そのため成否はステータスコードではなく `ok` で判定している。
+
+## 未レビュー PR の集計
+
+毎日、日本時間の 17 時（cron は `0 8 * * *`）に、本人に関わる open な PR を集計して `SLACK_CHANNEL_ID` に投稿する。
+本人とは `GITHUB_TOKEN` の持ち主のことで、login は `GET /user` で調べる。
+Lambda 版にあった `GITHUB_USERNAME` は要らない。
+
+PR は次の 3 つの区分に分けて投稿する。
+
+| 区分 | 内容 | 検索の条件 |
+| --- | --- | --- |
+| reviewer | 本人が個人としてレビュアーに指名されている PR | `user-review-requested:<login>` |
+| reviewer(team) | 本人の所属するチームだけがレビュアーに指名されている PR | `review-requested:<login>` から reviewer を除いたもの |
+| assign | 本人が assignee になっている PR | `assignee:<login>` |
+
+draft の PR は、まだレビューを依頼する段階にないので集計しない。
+`EXCLUDE_LABELS` のラベルが 1 つでも付いた PR と、`INCLUDE_OWNERS` / `EXCLUDE_OWNERS` が通さない owner の PR も集計しない。
+ラベル名と owner は大文字小文字を区別しない。
+
+### メンション
+
+投稿は PR の件数にかかわらず毎日行う。
+チャンネル全体へのメンション（`<!channel>`）を付けるのは、次の 2 つがどちらも成り立つ日に限る。
+
+- reviewer か reviewer(team) に、本人以外が作成した PR がある。
+- 休日でない。
+
+休日とは土日と国民の祝日（振替休日と国民の休日を含む）のことで、日本時間で判定する。
+祝日は [Holidays JP API](https://holidays-jp.github.io/) から取得する。
+取得できなかった日は平日として扱って通知を続け、Worker のログに `[warn] holiday check failed` を残す。
+
+PR が 1 件も無い日は「現在アサインされているレビューはありません！」とだけ投稿し、区分は付けない。
+
+### Lambda 版との違い
+
+Lambda 版はリポジトリを列挙して PR の一覧を 1 つずつ読んでいた。
+Workers 版は Search API で区分ごとに検索する。
+Workers は 1 回の実行で外部に送れるリクエストの数に上限があり、リポジトリの数だけ API を呼ぶ方式では、リポジトリが多い Organization で上限を超えるためである。
+1 回の実行で送るリクエストは、祝日の取得、`GET /user`、検索 3 回、Slack への投稿の 6 件ほどになる。
+
+検索に変えたことで、結果が次のように変わる。
+
+- 個人とチームの両方で指名された PR は、reviewer にだけ出る。Lambda 版は両方の区分に出していた。
+- 対象になるのは、トークンで読めるすべてのリポジトリである。Lambda 版は、本人が所有するリポジトリと、所属するチームが権限を持つリポジトリに限っていた。
+- 検索のインデックスへの反映には遅れがあり、直前に付いた指名は結果に出ないことがある。
+- 1 つの区分で読むのは 1,000 件までである。超えた場合は Worker のログに警告を残す。
+
+Slack だけを対象にしているので、Discord への投稿（`NOTIFY_MODE`）は無い。
+
+### 失敗したとき
+
+GitHub や Slack の呼び出しに失敗したら、内容を `SLACK_ALERT_CHANNEL_ID` に投稿し、実行を失敗として終える。
+必須の Secret が欠けている場合は、アラートの投稿先も分からないので、Worker のログにだけ残る。
 
 ## 公開を前提にした扱い
 

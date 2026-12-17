@@ -9,11 +9,16 @@ import 'dart:js_interop';
 import 'dart:js_interop_unsafe';
 
 import '../app.dart';
+import '../config.dart';
+import 'fetch.dart';
 
 /// `scheduled` ハンドラの第 1 引数（ScheduledController）。
 extension type ScheduledController._(JSObject _) implements JSObject {
   /// 起動した cron 式。
   external String get cron;
+
+  /// 起動が予定されていた時刻（エポックからのミリ秒）。
+  external double get scheduledTime;
 }
 
 /// `js/index.mjs` が呼び出す関数をグローバルに登録する。
@@ -25,5 +30,26 @@ void registerHandlers() {
 }
 
 JSPromise<JSAny?> _scheduled(ScheduledController controller, JSObject env) {
-  return runScheduled(controller.cron).toJS;
+  final runtime = Runtime(
+    secrets: {
+      for (final name in [
+        ...Config.requiredSecretNames,
+        ...Config.optionalSecretNames,
+      ])
+        name: ?_secret(env, name),
+    },
+    get: fetchGet,
+    post: fetchPost,
+    now: DateTime.fromMillisecondsSinceEpoch(
+      controller.scheduledTime.toInt(),
+      isUtc: true,
+    ),
+  );
+  return runScheduled(controller.cron, runtime).toJS;
+}
+
+/// [env] から [name] の Secret を読む。登録されていなければ null を返す。
+String? _secret(JSObject env, String name) {
+  final value = env[name];
+  return value.isA<JSString>() ? (value as JSString).toDart : null;
 }
