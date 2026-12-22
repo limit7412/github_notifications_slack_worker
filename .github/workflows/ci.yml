@@ -10,7 +10,9 @@ permissions:
 
 jobs:
   check:
-    name: format / analyze / test / build
+    # master のルールセットが必須チェックをこの名前で登録している。
+    # 名前を変えるときはルールセットの必須チェックも一緒に変える。
+    name: format / analyze / test / compile
     runs-on: ubuntu-24.04-arm
     steps:
       - name: checkout
