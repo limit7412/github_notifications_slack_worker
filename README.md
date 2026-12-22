@@ -9,8 +9,8 @@
 [no_review_notifications_slack](https://github.com/limit7412/no_review_notifications_slack) を
 Cloudflare Workers に移すためのリポジトリ。方針は issue #1 にまとめている。
 
-移植が済んでいるのは未レビュー PR の集計（no_review_notifications_slack）である。
-未読通知の転送（github_notifications_slack）はまだ無く、その cron で起動してもログを出すだけである。
+1 つの Worker が cron 式で 2 つの処理を使い分ける。
+毎分の起動では未読通知を転送し（github_notifications_slack）、日本時間 17 時の起動では未レビュー PR を集計する（no_review_notifications_slack）。
 
 ## 構成
 
@@ -21,8 +21,9 @@ Workers が読み込むのは `js/index.mjs` で、そこから変換後の JS �
 bin/main.dart     dart compile js の入口
 lib/app.dart      実行環境に依存しない処理の入口（cron 式で処理を振り分ける）
 lib/config.dart   Secret から読む設定
+lib/notification/ 未読通知の転送と通知の文面
 lib/no_review/    未レビュー PR の集計と通知の文面
-lib/github/       GitHub の API の読み取り
+lib/github/       GitHub の API の読み取り（未レビュー PR の検索）
 lib/holiday/      休日（土日と祝日）の判定
 lib/alert.dart    エラーをアラート用のチャンネルに知らせる処理
 lib/http.dart     HTTP の送信を実行環境から切り離すための型
@@ -133,13 +134,19 @@ cron が呼び出すのは本番のデプロイだけで、Preview の `schedule
 
 | 名前 | 内容 | 必須 |
 | --- | --- | --- |
-| `GITHUB_TOKEN` | 通知を読む GitHub のトークン | ○ |
+| `GITHUB_TOKEN` | GitHub の classic の personal access token | ○ |
 | `SLACK_BOT_TOKEN` | Slack アプリの Bot User OAuth Token（`xoxb-` で始まる） | ○ |
 | `SLACK_CHANNEL_ID` | 通知を流すチャンネルの ID | ○ |
 | `SLACK_ALERT_CHANNEL_ID` | アラートを流すチャンネルの ID | ○ |
 | `INCLUDE_OWNERS` | 通知する owner（カンマ区切り） | |
 | `EXCLUDE_OWNERS` | 通知しない owner（カンマ区切り） | |
-| `EXCLUDE_LABELS` | 未レビュー PR の集計から外すラベル（カンマ区切り） | |
+| `EXCLUDE_LABELS` | 人が確認しなくてよい PR や Issue に付くラベル（カンマ区切り） | |
+
+`GITHUB_TOKEN` に fine-grained のトークンは使えない。未読通知の API が classic のトークンにしか対応していないためである。
+スコープには `notifications` が要る。private リポジトリの PR やコメントを読むには `repo` も要る。
+
+`INCLUDE_OWNERS` / `EXCLUDE_OWNERS` と `EXCLUDE_LABELS` は、2 つの処理の両方に適用される。
+`EXCLUDE_LABELS` の働きは処理によって違う。未読通知の転送ではメンションを外し、未レビュー PR の集計では PR を集計から外す。
 
 必須の Secret は `wrangler.jsonc` の `secrets.required` に並べてある。
 登録が欠けている Worker への `wrangler deploy` は失敗する。
@@ -163,6 +170,89 @@ Bot を招待していないチャンネルへの投稿は `not_in_channel` や 
 
 `chat.postMessage` は、トークンや投稿先が誤っていても HTTP 200 を返し、本文の `ok` を false にする。
 そのため成否はステータスコードではなく `ok` で判定している。
+
+## 未読通知の転送
+
+毎分（cron は `* * * * *`）、`GITHUB_TOKEN` の持ち主の未読通知を読み、`SLACK_CHANNEL_ID` に投稿する。
+投稿した通知は既読にするので、同じ通知が 2 度流れることは基本的に無い。
+
+通知 1 件が Slack の attachment 1 つになり、次の内容を載せる。
+
+| 項目 | 内容 |
+| --- | --- |
+| 見出し | `[PullRequest] レビューを依頼されました` のように、対象の種類と通知された理由（reason） |
+| 表題 | `owner/repo#番号 タイトル`。最新のコメントか、対象のページへのリンクになる |
+| 本文 | 最新のコメント。コメントが無ければ PR や Issue の本文。500 文字で切り詰める |
+| 投稿者 | 本文を書いたユーザー |
+
+レビュー依頼とアサインの通知は、コメントの付いたスレッドでは「動きがありました」という文言に変わる。
+reason はスレッドを購読している理由であり、1 度レビューを依頼された PR はその後のコメントや push でも同じ reason で届くためである。
+
+### メンション
+
+reason が `assign`、`author`、`comment`、`invitation`、`mention`、`team_mention`、`review_requested` の通知を、自分宛てとして扱う。
+自分宛ての通知には、見出しにチャンネル全体へのメンション（`<!channel>`）を付ける。
+ただし、次の通知には付けない。
+
+- `EXCLUDE_LABELS` のラベルが付いた PR や Issue の通知。自分宛てとしても扱わない。
+- CI などの自動チェックが失敗しているか、完了していない PR の通知。チェックの状態を取得できなかった場合は付ける。
+
+自分宛ての通知とそれ以外は、別の投稿に分ける。
+メンションの付いた投稿に、自分宛てでない通知を混ぜないためである。
+投稿の順は通知の更新時刻の古い順で、分けるときも順は入れ替えない。
+
+### owner による絞り込みと既読化
+
+`INCLUDE_OWNERS` / `EXCLUDE_OWNERS` が通さない owner の通知は、投稿せず、既読にもしない。
+同じ GitHub アカウントの通知を、ほかの owner を受け持つ通知ツール（Lambda 版など）と分け合うためである。
+
+既読化はリポジトリごとの API（`PUT /repos/{owner}/{repo}/notifications`）で、時刻を境にして行う。
+すべての通知を既読にする `PUT /notifications` を使うと、対象外の owner の通知も既読になるので使わない。
+時刻を境にするのは、通知を読んだあとに更新されたスレッドを未読で残し、次の実行で投稿するためである。
+
+1 回で処理しきれなかったときは、未投稿の先頭の通知の更新時刻が境になる。
+投稿した通知のうち、境と同じ秒に更新されたものはこの方法で既読にならないので、スレッドを指定する API（`PATCH /notifications/threads/{id}`）で既読にする。
+この API は時刻を指定できない。通知を読んでから既読にするまでの数秒の間にそのスレッドが更新されると、その更新は投稿されない。
+
+分け合うには、相手のツールもこの Worker が受け持つ owner の通知を既読にしないことが条件になる。
+相手がすべての通知を既読にするツールだと、先に動いたほうだけが通知を投稿する。
+
+### 1 回の実行で処理する件数
+
+Workers の無料プランでは、1 回の実行で外部に送れるリクエストは 50 件までである。
+通知 1 件には、本文の取得に 1 件、自分宛ての PR ならラベルとチェックの取得に最大 4 件、投稿と既読化に最大 2 件を使う。
+そのため、1 回の実行ではリクエストが上限に収まる件数だけを古い順に処理し、残りは未読のまま次の実行に回す。
+1 回に処理できるのは、本文の無い通知だけなら 22 件、自分宛ての PR の通知だけなら 6 件前後である。
+
+Slack がレート制限を返したときの再送にもリクエストを使う。
+再送が重なって、投稿した通知の既読化とアラートに要る分が残らなくなったら、投稿をやめて実行を失敗にする。
+
+未読通知は 1 回の実行で 500 件（10 ページ）まで読む。
+対象外の owner の通知も数えるので、ほかのツールが既読にしないまま 500 件を超えると、この Worker は通知を投稿できなくなる。
+その場合は毎分アラートが出るので、GitHub 上で通知を既読にして減らす。
+
+未読通知が 50 件以上あるときは、全ページを 2 回読む。
+ページを読む間にスレッドが更新されると、後ろの通知が前のページに詰まり、読まれないまま既読になるおそれがあるためである。
+2 回目に 1 回目に無かった通知が見つかった実行は、何もせずに終える。
+
+### Lambda 版との違い
+
+- owner による絞り込みがある。Lambda 版はすべての通知を投稿し、すべて既読にする。
+- 既読化がリポジトリごとになる。境と同じ秒の通知はスレッド単位で既読にするので、Lambda 版で起きる同じ秒の通知の重複が起きない。
+- 1 回の実行で処理する件数に上限がある。Lambda 版は未読通知をすべて 1 回で処理する。
+- 未読通知が多すぎるとき、Lambda 版は 2,000 件を超えると何もせずに終えるが、Workers 版は 500 件を超えるとアラートを出す。
+- 投稿は Incoming Webhook ではなく `chat.postMessage` で行う。Discord への投稿（`NOTIFY_MODE`）は無い。
+- Worker のログに、通知やコメントの内容を出さない。出すのは件数とステータスコードである。
+
+### 失敗したとき
+
+未読通知の取得で GitHub が 5xx か 401 を返した実行は、何もせずに終える。
+どちらも一時的に返ることがあり、次の実行で読み直せるためである。
+トークンが失効した場合も 401 になるので、通知が止まったまま気づけないことがある。そのときは Worker のログに `notifications: list returned HTTP 401, skip` が毎分残る。
+
+それ以外の失敗は、内容を `SLACK_ALERT_CHANNEL_ID` に投稿し、実行を失敗として終える。
+失敗した実行で投稿できなかった通知は未読のまま残り、次の実行で投稿される。
+本文やチェックの取得だけに失敗した通知は、本文を「（本文を取得できませんでした）」にして投稿を続ける。
 
 ## 未レビュー PR の集計
 

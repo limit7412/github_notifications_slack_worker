@@ -32,6 +32,14 @@ Future<HttpResponse> fetchPost(
   required String body,
 }) => _send('POST', url, headers, body);
 
+/// [HttpSend] の実装。
+Future<HttpResponse> fetchSend(
+  String method,
+  Uri url, {
+  required Map<String, String> headers,
+  required String body,
+}) => _send(method, url, headers, body);
+
 Future<HttpResponse> _send(
   String method,
   Uri url,
