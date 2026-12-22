@@ -36,7 +36,7 @@ void main() {
       excludeLabels: excludeLabels,
     ),
     get: http.get,
-    put: http.put,
+    send: http.send,
     post: http.post,
     now: DateTime.parse('2026-12-14T08:00:00.250Z'),
     log: logs.add,
@@ -148,6 +148,7 @@ void main() {
             'text': 'looks good',
             'footer': 'acme/app',
             'footer_icon': 'https://avatars.example/acme',
+            'mrkdwn_in': ['pretext'],
           },
         ],
       });
@@ -489,6 +490,68 @@ void main() {
       expect(logs.single, contains('targets=60 posted=$posted'));
     });
 
+    test('同じ秒の通知の途中で打ち切っても、投稿した通知はスレッド単位で既読にする', () async {
+      // 1 件だけ古く、残りはすべて同じ秒に更新されている。
+      unread = [
+        {
+          ...notificationItem(0),
+          'updated_at': '2026-12-14T07:00:00Z',
+          'subject': {'type': 'CheckSuite', 'title': 'ci 0'},
+        },
+        for (var i = 1; i < 40; i++)
+          {
+            ...notificationItem(i),
+            'updated_at': '2026-12-14T07:30:00Z',
+            'subject': {'type': 'CheckSuite', 'title': 'ci $i'},
+          },
+      ];
+
+      await run();
+
+      final posted = attachments(http.posts.single).length;
+      expect(posted, inExclusiveRange(10, 40));
+      // 境より前の通知はリポジトリ単位で、境と同じ秒の通知はスレッド単位で既読にする。
+      expect(http.puts.single.$2, {'last_read_at': '2026-12-14T07:30:00Z'});
+      expect(http.patches.map((url) => url.path), [
+        for (var i = 1; i < posted; i++) '/notifications/threads/$i',
+      ]);
+      expect(http.requests.length, lessThanOrEqualTo(subrequestLimit));
+    });
+
+    test('Slack への再送が続いても、既読化とアラートの分のリクエストを残す', () async {
+      // 自分宛てかどうかが交互に変わるので、通知 1 件が 1 つの投稿になる。
+      unread = [
+        for (var i = 0; i < 30; i++)
+          {
+            ...notificationItem(i, reason: i.isEven ? 'mention' : 'subscribed'),
+            'updated_at': '2026-12-14T07:${'$i'.padLeft(2, '0')}:00Z',
+            'subject': {'type': 'CheckSuite', 'title': 'ci $i'},
+          },
+      ];
+      // どの投稿も、1 回目は 429 で 2 回目に成功する。
+      var attempts = 0;
+      http.onPost = (url, body) {
+        attempts++;
+        return attempts.isOdd
+            ? const HttpResponse(status: 429, headers: {'retry-after': '0'})
+            : jsonResponse({'ok': true});
+      };
+
+      // 再送の途中で枠が尽きれば例外になり、投稿の合間で尽きれば残りを次に回す。
+      try {
+        await run();
+      } on RequestBudgetException {
+        // どちらの終わり方でも、下の性質が成り立つ。
+      }
+
+      // アラートの 1 件を残している。
+      expect(http.requests.length, lessThan(subrequestLimit));
+      // 成功した投稿は、すべて既読にできている。
+      final succeeded = http.posts.length ~/ 2;
+      expect(succeeded, greaterThan(5));
+      expect(http.puts, hasLength(succeeded));
+    });
+
     test('自分宛ての PR が続いても、リクエストの上限を超えない', () async {
       unread = [
         for (var i = 1; i <= 20; i++)
@@ -522,8 +585,42 @@ void main() {
 
       await run();
 
-      expect(http.gets.map((url) => url.queryParameters['page']), ['1', '2']);
+      // 2 ページ以上あるときは、読み落としが無いかをもう 1 度読んで確かめる。
+      expect(http.gets.map((url) => url.queryParameters['page']).take(4), [
+        '1',
+        '2',
+        '1',
+        '2',
+      ]);
       expect(logs.single, contains('unread=51'));
+    });
+
+    test('ページを読む間に通知が詰まって読み落としたら、何もせずに次の実行に任せる', () async {
+      final items = [
+        for (var i = 0; i < NotificationApi.perPage + 1; i++)
+          {
+            ...notificationItem(i, type: 'Issue'),
+            'subject': {'type': 'CheckSuite', 'title': 'ci $i'},
+          },
+      ];
+      // 1 ページ目を読んだあとに、その中の 1 件が更新されて対象から外れる。
+      // 51 件目が 1 ページ目に詰まり、2 ページ目は空になる。
+      var calls = 0;
+      http.onGet = (url) {
+        calls++;
+        final current = calls == 1 ? items : items.sublist(1);
+        final page = int.parse(url.queryParameters['page']!);
+        final start = (page - 1) * NotificationApi.perPage;
+        return jsonResponse(
+          current.skip(start).take(NotificationApi.perPage).toList(),
+        );
+      };
+
+      await run();
+
+      expect(http.posts, isEmpty);
+      expect(http.puts, isEmpty);
+      expect(logs, ['notifications: list changed while paging, skip']);
     });
 
     for (final status in [401, 502]) {

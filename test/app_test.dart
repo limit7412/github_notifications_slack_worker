@@ -30,7 +30,7 @@ void main() {
         secrets: secrets,
         get: http.get,
         post: http.post,
-        put: http.put,
+        send: http.send,
         now: DateTime.parse(now),
       ),
       log: logs.add,

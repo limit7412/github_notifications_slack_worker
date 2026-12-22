@@ -15,7 +15,7 @@ class NotificationApi {
   NotificationApi({
     required this._token,
     required this._get,
-    required this._put,
+    required this._send,
     required this._log,
   });
 
@@ -28,9 +28,10 @@ class NotificationApi {
 
   /// 未読通知を読むページ数の上限。
   ///
-  /// 1 ページが外部へのリクエスト 1 件になるので、Lambda 版の 40 より
-  /// 小さくしてある（`usecase.dart` の `subrequestLimit`）。
-  static const maxPages = 20;
+  /// 1 ページが外部へのリクエスト 1 件になり、2 ページ以上あるときは
+  /// 全ページを 2 回読むので、Lambda 版の 40 より小さくしてある
+  /// （`usecase.dart` の `subrequestLimit`）。
+  static const maxPages = 10;
 
   /// チェックの状態を見るときに 1 度に読む件数。
   ///
@@ -42,7 +43,7 @@ class NotificationApi {
 
   final String _token;
   final HttpGet _get;
-  final HttpPut _put;
+  final HttpSend _send;
   final void Function(String message) _log;
 
   /// [before] より前に更新された未読通知をすべて返す。
@@ -52,14 +53,38 @@ class NotificationApi {
   /// ページを送る間に新しい通知が入ると位置がずれるので、[before] で
   /// 対象を固定する。[before] より新しい通知は次の実行で読む。
   ///
-  /// 一時的な失敗（5xx と 401）では null を返す。呼び出し側はその実行を
-  /// 何もせずに終え、次の実行に任せる。GitHub は断続的に 401 を返すことがある。
-  /// トークンの失効による 401 も同じ扱いになり、アラートは出ない。
+  /// [before] で固定しても、対象は減ることがある。読み終えたページにあった
+  /// スレッドが更新されると、そのスレッドは対象から外れ、後ろの通知が 1 件ずつ
+  /// 前に詰まる。詰まった通知は、次のページを読んでも出てこない。そこで、
+  /// 2 ページ以上あるときは全ページをもう 1 度読み、1 度目に無かった通知が
+  /// 見つかったら読み落としがあったとみなす。
+  ///
+  /// 次の場合は null を返す。呼び出し側はその実行を何もせずに終え、次の実行に
+  /// 任せる。
+  ///
+  /// - 一時的な失敗（5xx と 401）。GitHub は断続的に 401 を返すことがある。
+  ///   トークンの失効による 401 も同じ扱いになり、アラートは出ない。
+  /// - 読み落としが見つかった場合。
   ///
   /// [maxPages] ページを読んでも続きがある場合は [GithubApiException] を
   /// 投げる。未読が減らないかぎり解消せず、放置すると通知が止まったままに
   /// なるためである。
   Future<List<Notification>?> listUnread(DateTime before) async {
+    final first = await _readPages(before);
+    if (first == null || first.length < perPage) return first;
+
+    final second = await _readPages(before);
+    if (second == null) return null;
+    final known = {for (final notification in first) notification.id};
+    if (second.any((notification) => !known.contains(notification.id))) {
+      _log('notifications: list changed while paging, skip');
+      return null;
+    }
+    return first;
+  }
+
+  /// 未読通知の全ページを 1 度読む。一時的な失敗では null を返す。
+  Future<List<Notification>?> _readPages(DateTime before) async {
     final notifications = <Notification>[];
     for (var page = 1; page <= maxPages; page++) {
       final res = await _get(
@@ -179,15 +204,30 @@ class NotificationApi {
   /// 既読にできなかった場合は [GithubApiException] を投げる。投稿済みの通知が
   /// 未読のまま残った状態で次の投稿に進むと、あとの失敗でその通知だけが
   /// 次の実行で重複して投稿されるためである。
-  Future<void> markRepoRead(String repo, String lastReadAt) async {
-    final res = await _put(
-      Uri.https(_host, '/repos/$repo/notifications'),
+  Future<void> markRepoRead(String repo, String lastReadAt) => _markRead(
+    'PUT',
+    '/repos/$repo/notifications',
+    jsonEncode({'last_read_at': lastReadAt}),
+  );
+
+  /// ID が [threadId] のスレッドを既読にする。
+  ///
+  /// 時刻を指定できないので、通知を読んでからここまでの間にスレッドが
+  /// 更新されていると、その更新も既読になる。[markRepoRead] で既読に
+  /// できない通知にだけ使う。
+  Future<void> markThreadRead(String threadId) =>
+      _markRead('PATCH', '/notifications/threads/$threadId', '{}');
+
+  Future<void> _markRead(String method, String path, String body) async {
+    final res = await _send(
+      method,
+      Uri.https(_host, path),
       headers: {
         ...githubHeaders(_token),
         // 無いと本文が解釈されず、last_read_at が無視されるおそれがある。
         'Content-Type': 'application/json',
       },
-      body: jsonEncode({'last_read_at': lastReadAt}),
+      body: body,
     );
     if (res.status < 200 || res.status >= 300) {
       // リポジトリの名前は載せない。例外の内容はアラートに出るためである。

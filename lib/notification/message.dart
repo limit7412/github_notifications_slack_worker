@@ -63,6 +63,8 @@ class NotificationMessage {
     'text': ?text,
     'footer': ?footer,
     'footer_icon': ?footerIcon,
+    // 見出しのメンションを、Slack に確実に解釈させる。
+    'mrkdwn_in': ['pretext'],
   };
 }
 

@@ -16,11 +16,24 @@ import 'models.dart';
 /// 処理し、残りは次の実行に回す。
 const subrequestLimit = 50;
 
-/// 件数の見積もりに入れないリクエストのための余裕。
+/// 見積もりを超えて使うリクエストのための余裕。
 ///
-/// Slack への再送（1 投稿につき 2 回まで）と、失敗したときのアラートの
-/// 投稿にあてる。
+/// Slack への再送と、失敗したときのアラートの投稿にあてる。再送がこの余裕を
+/// 超える場合は、既読化とアラートの分を残して実行を失敗にする
+/// （[RequestBudgetException]）。
 const subrequestReserve = 5;
+
+/// 1 回の投稿に入れる attachment の数の上限。`chat.postMessage` の上限である。
+const maxAttachments = 100;
+
+/// 既読化とアラートに要るリクエストを残すために、投稿を止めたことを表す例外。
+class RequestBudgetException implements Exception {
+  const RequestBudgetException();
+
+  @override
+  String toString() =>
+      'RequestBudgetException: no requests left for posting to Slack';
+}
 
 /// 未読通知を通知用のチャンネルに投稿し、投稿したものを既読にする。
 ///
@@ -28,16 +41,16 @@ const subrequestReserve = 5;
 Future<void> forwardNotifications({
   required Config config,
   required HttpGet get,
-  required HttpPut put,
+  required HttpSend send,
   required HttpPost post,
   required DateTime now,
   required void Function(String message) log,
 }) async {
-  final counter = _RequestCounter(get: get, put: put, post: post);
+  final counter = _RequestCounter(get: get, send: send, post: post);
   final api = NotificationApi(
     token: config.githubToken,
     get: counter.get,
-    put: counter.put,
+    send: counter.send,
     log: log,
   );
   final builder = MessageBuilder(api: api, excludeLabels: config.excludeLabels);
@@ -68,14 +81,15 @@ Future<void> forwardNotifications({
   }
 
   // 上限に収まるところまで、古い順に文面を組み立てる。
+  // 投稿と既読化は、通知 1 件につき多くても 1 件ずつである。投稿は連続する
+  // 通知をまとめるので通知の数を超えず、既読化は通知ごとにリポジトリ単位か
+  // スレッド単位のどちらか一方で行うためである。
   final messages = <NotificationMessage>[];
   for (final notification in targets) {
     final planned =
         counter.count +
         builder.maxRequests(notification) +
-        _sendRequests(targets, messages) +
-        // この通知の投稿と既読化。直前の投稿にまとまれば実際には要らない。
-        2 +
+        2 * (messages.length + 1) +
         subrequestReserve;
     if (planned > subrequestLimit) break;
     messages.add(await builder.build(notification));
@@ -86,29 +100,52 @@ Future<void> forwardNotifications({
   // 並べ替えずに区切るだけなので、投稿は更新時刻の古い順のままである。
   var sent = 0;
   for (final run in _runs(messages)) {
-    await slack.postMessage(config.slackChannelId, {
-      'attachments': [for (final message in run) message.toAttachment()],
-    });
-    final repos = {
-      for (final notification in targets.skip(sent).take(run.length))
-        notification.repoFullName,
-    };
-    sent += run.length;
+    final end = sent + run.length;
 
     // 1 つ投稿するたびに、そこまでの通知を既読にする。あとの投稿に失敗しても、
     // 投稿済みの通知は次の実行で読まれず、重複しない。
     //
+    // 既読化はリポジトリごとに、時刻を境にして行う。リポジトリごとにするのは、
+    // 対象外の owner の通知を未読で残すためである。PUT /notifications は
+    // すべての通知を既読にしてしまう。時刻を境にするのは、通知を読んだあとに
+    // 更新されたスレッドを未読で残すためである。
+    //
     // last_read_at より前に更新された通知だけが既読になる。未投稿の通知が
-    // 残っていれば、その先頭の更新時刻を境にする。先頭と同じ秒に更新された
-    // 投稿済みの通知は未読で残り、次の実行で重複するが、取りこぼすよりよい。
-    // すべて投稿したなら、通知を読んだ範囲と同じ fetchedAt を境にする。
-    final lastReadAt = sent < targets.length
-        ? targets[sent].updatedAtRaw
+    // 残っていれば、その先頭の更新時刻を境にする。すべて投稿したなら、
+    // 通知を読んだ範囲と同じ fetchedAt を境にする。
+    final boundary = end < targets.length ? targets[end].updatedAt : fetchedAt;
+    final lastReadAt = end < targets.length
+        ? targets[end].updatedAtRaw
         : formatTime(fetchedAt);
-    // 既読化をリポジトリごとに行うのは、対象外の owner の通知を未読で残す
-    // ためである。PUT /notifications はすべての通知を既読にしてしまう。
+
+    // 境と同じ秒に更新された通知は、上の方法では既読にならない。未読で残すと、
+    // 同じ秒の通知が 1 回の処理件数を超えて並んだときに、毎回同じ通知を投稿して
+    // 先に進めなくなる。そこで、この通知だけはスレッドを指定して既読にする。
+    final repos = <String>{};
+    final threads = <String>[];
+    for (final notification in targets.getRange(sent, end)) {
+      if (notification.updatedAt.isBefore(boundary)) {
+        repos.add(notification.repoFullName);
+      } else {
+        threads.add(notification.id);
+      }
+    }
+
+    // 投稿に使ってよいリクエストは、この投稿の既読化とアラートの分を残した
+    // ところまでにする。投稿したのに既読にできないと、次の実行で重複する。
+    counter.postLimit = subrequestLimit - 1 - (repos.length + threads.length);
+    if (counter.count >= counter.postLimit) break;
+
+    await slack.postMessage(config.slackChannelId, {
+      'attachments': [for (final message in run) message.toAttachment()],
+    });
+    sent = end;
+
     for (final repo in repos) {
       await api.markRepoRead(repo, lastReadAt);
+    }
+    for (final thread in threads) {
+      await api.markThreadRead(thread);
     }
   }
 
@@ -128,11 +165,16 @@ List<Notification> _sortByUpdatedAt(List<Notification> notifications) {
   return [for (final (_, notification) in indexed) notification];
 }
 
-/// [NotificationMessage.important] が同じ値で続く区間に分ける。
+/// 1 回の投稿にまとめる区間に分ける。
+///
+/// [NotificationMessage.important] が同じ値で続く通知を 1 つの区間にする。
+/// 区間は [maxAttachments] 件でも区切る。
 List<List<NotificationMessage>> _runs(List<NotificationMessage> messages) {
   final runs = <List<NotificationMessage>>[];
   for (final message in messages) {
-    if (runs.isEmpty || runs.last.last.important != message.important) {
+    if (runs.isEmpty ||
+        runs.last.last.important != message.important ||
+        runs.last.length >= maxAttachments) {
       runs.add([]);
     }
     runs.last.add(message);
@@ -140,54 +182,37 @@ List<List<NotificationMessage>> _runs(List<NotificationMessage> messages) {
   return runs;
 }
 
-/// [messages] の投稿と既読化に送るリクエストの数を返す。
-///
-/// [messages] は [targets] の先頭から順に組み立てた文面である。
-/// 区間ごとに投稿が 1 件、区間に含まれるリポジトリごとに既読化が 1 件になる。
-int _sendRequests(
-  List<Notification> targets,
-  List<NotificationMessage> messages,
-) {
-  var count = 0;
-  var offset = 0;
-  for (final run in _runs(messages)) {
-    final repos = {
-      for (final notification in targets.skip(offset).take(run.length))
-        notification.repoFullName,
-    };
-    count += 1 + repos.length;
-    offset += run.length;
-  }
-  return count;
-}
-
 /// 送ったリクエストを数える。
 class _RequestCounter {
   _RequestCounter({
     required this._get,
-    required this._put,
+    required this._send,
     required this._post,
   });
 
   final HttpGet _get;
-  final HttpPut _put;
+  final HttpSend _send;
   final HttpPost _post;
 
   /// ここまでに送ったリクエストの数。
   var count = 0;
+
+  /// [count] がこの数に達したら、[post] は送らずに例外を投げる。
+  var postLimit = subrequestLimit;
 
   Future<HttpResponse> get(Uri url, {required Map<String, String> headers}) {
     count++;
     return _get(url, headers: headers);
   }
 
-  Future<HttpResponse> put(
+  Future<HttpResponse> send(
+    String method,
     Uri url, {
     required Map<String, String> headers,
     required String body,
   }) {
     count++;
-    return _put(url, headers: headers, body: body);
+    return _send(method, url, headers: headers, body: body);
   }
 
   Future<HttpResponse> post(
@@ -195,6 +220,7 @@ class _RequestCounter {
     required Map<String, String> headers,
     required String body,
   }) {
+    if (count >= postLimit) throw const RequestBudgetException();
     count++;
     return _post(url, headers: headers, body: body);
   }

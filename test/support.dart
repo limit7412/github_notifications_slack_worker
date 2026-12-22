@@ -14,7 +14,7 @@ class FakeHttp {
     body,
   ) => const HttpResponse(status: 200, body: '{"ok":true}');
 
-  /// PUT への応答を作る関数。本文は JSON として読んで渡す。
+  /// PUT と PATCH への応答を作る関数。本文は JSON として読んで渡す。
   HttpResponse Function(Uri url, Map<String, Object?> body) onPut = (
     url,
     body,
@@ -27,6 +27,7 @@ class FakeHttp {
   final getHeaders = <Map<String, String>>[];
   final posts = <Map<String, Object?>>[];
   final puts = <(Uri, Map<String, Object?>)>[];
+  final patches = <Uri>[];
 
   Future<HttpResponse> get(
     Uri url, {
@@ -49,14 +50,19 @@ class FakeHttp {
     return onPost(url, json);
   }
 
-  Future<HttpResponse> put(
+  Future<HttpResponse> send(
+    String method,
     Uri url, {
     required Map<String, String> headers,
     required String body,
   }) async {
     final json = jsonDecode(body) as Map<String, Object?>;
-    requests.add('PUT ${url.path}');
-    puts.add((url, json));
+    requests.add('$method ${url.path}');
+    if (method == 'PATCH') {
+      patches.add(url);
+    } else {
+      puts.add((url, json));
+    }
     return onPut(url, json);
   }
 }

@@ -44,6 +44,7 @@ enum ChecksState {
 /// 未読通知の 1 件。
 class Notification {
   const Notification({
+    required this.id,
     required this.reason,
     required this.updatedAt,
     required this.updatedAtRaw,
@@ -56,10 +57,14 @@ class Notification {
 
   /// `GET /notifications` の応答の 1 件から作る。
   ///
-  /// 並べ替えと既読化に要る項目（`updated_at` とリポジトリの名前）が欠けた
-  /// 応答は [FormatException] にする。欠けたまま進めると、既読にする範囲を
+  /// 並べ替えと既読化に要る項目（`id`、`updated_at`、リポジトリの名前）が
+  /// 欠けた応答は [FormatException] にする。欠けたまま進めると、既読にする範囲を
   /// 決められないためである。
   factory Notification.fromJson(Map<String, Object?> json) {
+    final id = json['id'];
+    if (id is! String || id.isEmpty) {
+      throw const FormatException('notification has no id');
+    }
     final updatedAtRaw = json['updated_at'];
     final updatedAt = updatedAtRaw is String
         ? DateTime.tryParse(updatedAtRaw)
@@ -82,6 +87,7 @@ class Notification {
     }
     final owner = repository['owner'];
     return Notification(
+      id: id,
       reason: _string(json['reason']),
       updatedAt: updatedAt.toUtc(),
       updatedAtRaw: updatedAtRaw,
@@ -136,6 +142,9 @@ class Notification {
 
   /// [reasonMessages] に無い reason の文言。
   static const genericMessage = 'なにかあったみたいです。確認してみましょう！';
+
+  /// 通知のスレッドの ID。
+  final String id;
 
   /// 通知された理由。
   final String reason;

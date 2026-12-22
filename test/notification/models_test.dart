@@ -113,7 +113,11 @@ void main() {
       expect(item.link(const Detail()), 'https://github.com/acme/app');
     });
 
-    test('updated_at やリポジトリの名前が無い応答は FormatException にする', () {
+    test('id、updated_at、リポジトリの名前が無い応答は FormatException にする', () {
+      expect(
+        () => Notification.fromJson({...notificationItem(1), 'id': null}),
+        throwsFormatException,
+      );
       expect(
         () => Notification.fromJson({...notificationItem(1), 'updated_at': ''}),
         throwsFormatException,

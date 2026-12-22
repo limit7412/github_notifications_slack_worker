@@ -31,7 +31,7 @@ class Runtime {
     required this.secrets,
     required this.get,
     required this.post,
-    required this.put,
+    required this.send,
     required this.now,
   });
 
@@ -40,7 +40,7 @@ class Runtime {
 
   final HttpGet get;
   final HttpPost post;
-  final HttpPut put;
+  final HttpSend send;
 
   /// 起動が予定されていた時刻。
   final DateTime now;
@@ -66,7 +66,7 @@ Future<void> runScheduled(
         (config, _) => forwardNotifications(
           config: config,
           get: runtime.get,
-          put: runtime.put,
+          send: runtime.send,
           post: runtime.post,
           now: runtime.now,
           log: log,

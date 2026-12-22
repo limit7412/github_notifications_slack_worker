@@ -42,6 +42,7 @@ globalThis.fetch = async (url, init) => {
   if (url.startsWith("https://api.github.com/notifications?")) {
     return Response.json([
       {
+        id: "1",
         reason: "subscribed",
         updated_at: "2026-12-14T07:59:00Z",
         subject: {
