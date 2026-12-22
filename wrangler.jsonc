@@ -2,7 +2,7 @@
 //
 // デプロイは Workers Builds（Cloudflare の GitHub 連携）が行う。リポジトリの
 // 接続、デプロイコマンド、Secret の値はこのファイルに書けないので、
-// Cloudflare 側で設定する。手順は README の「デプロイ」を参照。
+// Cloudflare 側で設定する。手順は docs/deploy.md を参照。
 //
 // account_id は書かない。Workers Builds では接続したアカウントが使われ、
 // 手元では CLOUDFLARE_ACCOUNT_ID で渡す。
